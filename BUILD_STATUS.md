@@ -12,7 +12,9 @@
 - [x] Run Rust formatting, Clippy, tests, frontend lint, tests and production build.
 - [x] Build standard and offline installers and verify their SHA-256 checksums.
 - [x] Run desktop smoke tests, scan benchmark and capture application screenshots.
-- [ ] Publish privately and verify the GitHub release. Direct GitHub API and Git HTTPS connections timed out during publication attempts.
+- [x] Publish privately and verify the GitHub prerelease, source commit and asset digests.
+
+The [private repository](https://github.com/usernotfound444/FileSense) contains the release source at `f27fcffb4faf1d942514dd94f393c719a4261da5`. The [v1.1.0 prerelease](https://github.com/usernotfound444/FileSense/releases/tag/v1.1.0) contains both installers and the checksum file. GitHub reported matching SHA-256 digests and sizes for all three assets. This status update follows the release tag as a documentation-only commit.
 
 ## Investigation
 
