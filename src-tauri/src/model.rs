@@ -16,6 +16,59 @@ pub fn now() -> i64 {
 }
 
 pub fn category(path: &Path) -> &'static str {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let has = |names: &[&str]| parts.iter().any(|p| names.contains(&p.as_str()));
+    if has(&["windows", "system volume information", "$recycle.bin"]) {
+        return "Windows system";
+    }
+    if has(&[
+        "steamapps",
+        "xboxgames",
+        "epic games",
+        "gog games",
+        "riot games",
+    ]) {
+        return "Games";
+    }
+    if has(&[
+        "node_modules",
+        ".cargo",
+        ".rustup",
+        ".venv",
+        "venv",
+        "target",
+    ]) {
+        return "Developer dependencies";
+    }
+    if has(&["program files", "program files (x86)", "windowsapps"]) {
+        return "Installed applications";
+    }
+    if has(&["cache", "caches", "code cache", "gpucache"]) {
+        return "Application caches";
+    }
+    if has(&["temp", "tmp"]) {
+        return "Temporary files";
+    }
+    let ext_lower = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(
+        ext_lower.as_str(),
+        "vhd" | "vhdx" | "vmdk" | "vdi" | "qcow2"
+    ) {
+        return "Virtual machines";
+    }
+    if matches!(ext_lower.as_str(), "bak" | "backup" | "bkf") {
+        return "Backups";
+    }
+    if has(&["appdata"]) {
+        return "Application data";
+    }
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -140,6 +193,34 @@ pub struct Progress {
     pub path: String,
     pub done: bool,
     pub message: Option<String>,
+    pub stats: Option<ScanStats>,
+}
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStats {
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+    pub skipped: u64,
+    pub errors: u64,
+    pub elapsed_ms: u64,
+    pub paused: bool,
+}
+#[derive(Serialize)]
+pub struct Health {
+    pub path: String,
+    pub status: String,
+    pub detail: String,
+    pub mode: String,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Storage {
+    pub path: String,
+    pub database_bytes: u64,
+    pub wal_bytes: u64,
+    pub shared_bytes: u64,
+    pub integrity: String,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

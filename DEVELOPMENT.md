@@ -1,8 +1,6 @@
 # Development
 
-## Standard Windows setup
-
-Install Node.js, Rust stable, Microsoft C++ Build Tools with a Windows SDK and the WebView2 Runtime. Tauri 2 uses the native Windows WebView. Build prerequisites are development requirements only.
+Install Node.js, stable Rust, Microsoft C++ Build Tools, the Windows SDK and WebView2 Runtime on Windows 11.
 
 ```powershell
 npm ci
@@ -13,38 +11,30 @@ npm run tauri dev
 
 ```powershell
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
 npm run lint
 npm test -- --maxWorkers=2
 npm run build
+python scripts/audit-repository.py
+python scripts/benchmark-index.py --rows 20000
 ```
 
-After building a release, run `.\scripts\smoke-test.ps1` to verify the desktop frontend and a synthetic scan. For the GNU target, pass `-Executable 'src-tauri\target\x86_64-pc-windows-gnu\release\filesense.exe'`. The script stores its isolated test data under `.tools`.
+Set TEMP and TMP to a directory inside `.tools` before running tests to keep synthetic fixtures in the project. The benchmark compares synthetic SQLite schemas using the installed Python SQLite library. It does not measure a full drive scan.
 
-## Release
+## Packaging
 
 ```powershell
-npm run tauri build
+./scripts/package-release.ps1 -Target x86_64-pc-windows-msvc
+./scripts/smoke-test.ps1 -Executable 'src-tauri/target/x86_64-pc-windows-msvc/release/filesense.exe'
 ```
 
-The NSIS installer is written beneath `src-tauri/target/release/bundle/nsis`. The configured installer is per-user and creates a Start Menu shortcut. Uninstallation does not remove user files. Unsigned installers may trigger SmartScreen.
+The script writes standard and offline NSIS installers and SHA-256 checksums to `release-assets`. The standard installer uses the shared WebView2 runtime and downloads a bootstrapper when needed. The offline installer includes the full runtime. Signing requires a legitimate distributor certificate.
 
-## Project-local GNU toolchain
+## Local GNU toolchain
 
-This workspace also contains an ignored `.tools` directory with a project-local Rust GNU toolchain and MinGW-w64. The script below configures the current PowerShell process to use them. It does not modify the system PATH.
+This workspace includes an ignored project-local Rust GNU and MinGW-w64 toolchain. Configure the current shell with `. ./scripts/local-rust.ps1` and pass `-Target x86_64-pc-windows-gnu` to the packaging script. The MSVC toolchain is recommended for distribution.
 
-```powershell
-. .\scripts\local-rust.ps1
-cargo check --manifest-path src-tauri/Cargo.toml --locked
-npm run tauri build -- --target x86_64-pc-windows-gnu
-```
+## Diagnostics
 
-Use the standard MSVC toolchain for ordinary distribution builds. The GNU path depends on a complete 64-bit MinGW-w64 toolchain, including GCC, binutils and Windows import libraries. The helper script expects it in `.tools/mingw64/bin`.
-
-Tests use synthetic files in temporary directories. Set TEMP and TMP to a project-local directory when isolation from other directories is required. Never run destructive tests against personal files.
-
-## Source layout
-
-The Rust modules live in `src-tauri/src`. React code lives in `src`. The application icon can be regenerated with `scripts/create-icon.ps1`. Commit the npm and Cargo lockfiles with changes.
-
+`python scripts/inspect-index.py <database>` reads aggregate page usage from the main database using an immutable read-only connection. It excludes uncheckpointed WAL changes and may be approximate while the app is running. It never prints indexed paths.

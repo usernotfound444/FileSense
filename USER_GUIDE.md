@@ -1,28 +1,23 @@
 # User guide
 
-## Scan and explore
+## Start a scan
 
-Choose a drive on Overview and select **Scan drive**. For a smaller location, open Storage Analyzer, choose a folder and select **Scan location**. Progress and cancellation are available while scanning. Inaccessible entries are skipped and redirects are excluded. Folder sizes represent logical bytes.
+Choose a drive and select Quick scan from Overview. Quick scans omit common system, application, game and dependency folders. Storage Analyzer offers deep and custom scans and incremental refresh of an indexed location. Deep scans can be large. Pause, resume or cancel from the progress banner.
 
-Select a folder in the map or list to navigate. Search supports plain names and filters such as `type:PDFs`, `ext:zip`, `size:>1GB`, `path:Downloads` and `modified:today`. Date filters also accept `week` and `month`. Select the folder or copy icon beside a result to open its location or copy its path.
+The index is marked stale after an interrupted scan or when changes may have occurred while FileSense was closed. Refresh the affected location to reconcile it. Monitoring runs while the application is open.
 
-## Duplicates
+## Review storage
 
-After scanning, select **Find duplicates**. FileSense compares size, partial hashes and full BLAKE3 hashes. Select copies to recycle while keeping at least one copy in each group. The backend verifies retained content again before recycling.
+Drive usage comes from Windows. Indexed logical size is the sum of file lengths. Estimated allocated size uses Windows allocation information for sparse and compressed files where available. Hard links, allocation rounding, unindexed files and filesystem metadata can make these values differ from physical usage.
 
-## Organize and clean up
+## Manage files
 
-Choose existing source and destination folders in Smart Organizer. Set filters and conflict handling, then review the proposed operations. The single-file form also supports renaming. Cleanup Center lists candidates and reasons. Empty folders and duplicate candidates require manual review through Explorer or Duplicate Finder. Large or old files may still be important.
+Find duplicates after scanning, select copies to recycle and retain at least one verified copy. Smart Organizer previews moves and copies. Cleanup Center presents candidates for review. Protected and manual-review candidates cannot be recycled from that page. The confirmation dialog lists each proposed change.
 
-## Automation
+Recovery Center can undo eligible unchanged moves and copies. Restore recycled files through the Windows Recycle Bin. Review both paths for interrupted operations.
 
-Create a rule with separate existing watch and destination folders. New rules start in preview mode. Enable monitoring and keep FileSense open to receive proposals. Activate automatic moves only after reviewing the rule. Files must remain stable before a rule processes them. Rules cannot watch their own destinations or create cycles.
+## Automation and settings
 
-## Recovery
+New rules start in preview mode. Enable monitoring and explicitly activate an action only after reviewing the rule. Rules wait for files to stabilize and stop after queue overflow. Toggle monitoring to restart it.
 
-Open Recovery Center to undo eligible operations. Undo is blocked if the destination changed or the original path is occupied. Recycled files can be restored from the Windows Recycle Bin. For interrupted operations inspect both paths in Activity History before taking action.
-
-## Settings
-
-Choose a theme, configure exclusions and protected folders, set default scan locations, and adjust the hashing worker limit. Clearing the index removes cached metadata only. Activity export creates a new JSON file.
-
+Settings provides index size, integrity checking, compaction and relocation. Relocation retains the original database as a backup. Keep sufficient free space for maintenance and migration.

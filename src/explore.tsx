@@ -4,13 +4,27 @@ import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { Breadcrumb, Empty, Field, FileList, Heading, Pager, Panel } from './components'
 import { api, bytes, colors, errorText, useDebounced, useResource } from './lib'
 import { act, pickFolder, useApp } from './store'
-import { cancelTask, startTask } from './tasks'
-import type { Drive, FileRow, Overview } from './types'
+import { cancelTask, pauseTask, startTask } from './tasks'
+import type { Drive, FileRow, Overview, IndexHealth, ScanMode } from './types'
 
 export function ProgressBar() {
   const p = useApp(s => s.progress)
   if (!p || p.done) return null
-  return <div className="task-banner"><div className="task-pulse"/><div><b>{p.kind === 'scan' ? 'Scanning files' : 'Finding duplicates'}</b><small>{p.count.toLocaleString()} processed · {p.path || 'Indexed files'}</small></div><button className="secondary" onClick={() => void cancelTask()}><X size={15}/> Cancel</button></div>
+  const s=p.stats
+  return <div className="task-banner"><div className="task-pulse"/><div><b>{p.kind === 'scan' ? s?.paused ? 'Scan paused' : 'Scanning files' : 'Finding duplicates'}</b>
+    <small>{p.count.toLocaleString()} files {s && <>· {s.folders.toLocaleString()} folders · {bytes(s.bytes)} · {Math.floor(s.elapsedMs/1000)}s · {bytes(s.bytes/Math.max(1,s.elapsedMs/1000))}/s · {s.skipped} skipped · {s.errors} errors</>}</small>
+    <small title={p.path}>{p.path || 'Indexed files'}</small></div>
+    {p.kind==='scan' && <button className="secondary" onClick={() => void pauseTask(!s?.paused)}>{s?.paused ? 'Resume' : 'Pause'}</button>}
+    <button className="secondary" onClick={() => void cancelTask()}><X size={15}/> Cancel</button></div>
+}
+function IndexStatus() {
+  const revision=useApp(s=>s.revision)
+  const health=useResource<IndexHealth[]>('index_health',{},revision)
+  const stale=health.value?.filter(h=>h.status==='stale') || []
+  if(health.error) return <p className="error">{health.error}</p>
+  if(!stale.length) return !!health.value?.length && <div className="inline-status"><ShieldCheck size={16}/> Index {health.value.some(h=>h.status==='scanning') ? 'updating' : 'current'}</div>
+  return <div className="info-banner"><ShieldCheck size={18}/><span>Index partially updated. {stale.map(h=>h.path+': '+h.detail).join(' · ')}</span>
+    <button className="secondary" onClick={()=>void startTask('scan',stale[0].path,'incremental')}>Refresh location</button></div>
 }
 export function DriveSelect({ drives, value, onChange }: { drives: Drive[]; value: string; onChange: (p: string) => void }) {
   return <select aria-label="Select drive" value={value} onChange={e => onChange(e.target.value)}>{!drives.length && <option value="">No drives detected</option>}{drives.map(d => <option key={d.path} value={d.path}>{d.path} · {d.name || 'Local drive'}</option>)}</select>
@@ -43,10 +57,13 @@ export function OverviewPage() {
     { label:'Reclaimable', value:o ? bytes(o.reclaimable) : '—', icon:ShieldCheck, detail:'Duplicate estimate' },
   ]
   return <>
-    <Heading title="Overview" description="A clear view of your storage and indexed files." action={<><DriveSelect drives={drives.value || []} value={selected} onChange={setSelected}/><button className="primary" disabled={!selected} onClick={() => void startTask('scan',selected)}><ScanLine size={17}/> Scan drive</button></>}/>
-    <ProgressBar/>
+    <Heading title="Overview" description="A clear view of your storage and indexed files." action={<><DriveSelect drives={drives.value || []} value={selected} onChange={setSelected}/><button className="primary" disabled={!selected} onClick={() => void startTask('scan',selected,'quick')}><ScanLine size={17}/> Quick scan</button></>}/>
+    <ProgressBar/><IndexStatus/>
+    {!o?.indexed && <div className="info-banner"><FolderSearch size={18}/><span>Start with a quick scan to index personal folders. Use Storage Analyzer for a deep or custom scan.</span></div>}
+    {drives.value?.filter(d=>d.free<10*1024**3 || d.free/d.total<0.05).map(d=><div className="info-banner" key={d.path}><ShieldCheck size={18}/><span>Low storage on {d.path} · {bytes(d.free)} free. Indexing needs additional space.</span></div>)}
     <div className="metrics">{metrics.map(({label,value,icon:Icon,detail}) => <div className="metric" key={label}><div className="metric-top"><span>{label}</span><span className="metric-icon"><Icon size={18}/></span></div><strong>{value}</strong><small>{detail}</small></div>)}</div>
     <div className="index-summary"><button onClick={() => go('File Search')}><Database size={15}/> <b>{o?.indexed.toLocaleString() ?? '—'}</b> indexed files</button><button onClick={() => go('Duplicate Finder')}><FolderSearch size={15}/> <b>{o?.duplicateCount.toLocaleString() ?? '—'}</b> duplicate copies</button></div>
+    {o && <div className="info-banner"><Layers size={18}/><span>Indexed logical size {bytes(o.bytes)} · Estimated allocated size {bytes(o.allocatedEstimate)}. Physical drive usage also includes unindexed files and filesystem metadata. Hard links and allocation rounding can affect estimates.</span></div>}
     <div className="dashboard-grid">
       <Panel title="Storage distribution" subtitle="By category across indexed files" className="distribution">
         {o?.categories.length ? <div className="chart-layout"><div className="donut"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={o.categories} dataKey="size" nameKey="category" innerRadius="65%" outerRadius="93%" paddingAngle={2} stroke="none">{o.categories.map((c,i) => <Cell key={c.category} fill={colors[i%colors.length]}/>)}</Pie><Tooltip formatter={v => bytes(Number(v))}/></PieChart></ResponsiveContainer><div className="donut-center"><small>Indexed</small><b>{bytes(o.bytes)}</b></div></div>
@@ -91,11 +108,12 @@ export function StoragePage() {
   const revision = useApp(s => s.revision), settings = useApp(s => s.settings), initialFolder = useApp(s => s.folder)
   const drives = useResource<Drive[]>('drives', {}, revision)
   const [path,setPath] = useState(initialFolder), [drive,setDrive] = useState(''), [sort,setSort] = useState('size')
+  const [mode,setMode]=useState<ScanMode>('custom')
   useEffect(() => { if (!drive && drives.value?.length) {const d=drives.value.find(x => initialFolder.toLowerCase().startsWith(x.path.toLowerCase())) || drives.value[0];setDrive(d.path);if(!initialFolder)setPath(d.path)} }, [drives.value,drive,initialFolder])
   const files = useResource<FileRow[]>('folder_children',{path,sort},revision,!!path)
   const d=drives.value?.find(x => x.path === drive)
-  return <><Heading title="Storage Analyzer" description="Explore indexed folders and understand where space is used." action={<button className="primary" disabled={!path} onClick={() => void startTask('scan',path)}><ScanLine size={17}/> Scan location</button>}/>
-    <ProgressBar/><Panel title="Location" subtitle="Navigate a drive or choose a folder to scan.">
+  return <><Heading title="Storage Analyzer" description="Explore indexed folders and understand where space is used." action={<><select aria-label="Scan mode" value={mode} onChange={e=>setMode(e.target.value as ScanMode)}><option value="quick">Quick scan</option><option value="deep">Deep scan</option><option value="custom">Custom scan</option><option value="incremental">Incremental refresh</option></select><button className="primary" disabled={!path} onClick={() => void startTask('scan',path,mode)}><ScanLine size={17}/> Scan location</button></>}/>
+    <ProgressBar/><IndexStatus/><Panel title="Location" subtitle="Quick scans skip system and common application folders. Deep scans include them. Incremental refresh reconciles an indexed location.">
       <div className="toolbar"><DriveSelect drives={drives.value || []} value={drive} onChange={p => {setDrive(p);setPath(p)}}/><button className="secondary" onClick={() => void pickFolder().then(p => {if(p)setPath(p)})}><FolderSearch size={16}/> Choose folder</button>
       {!!settings?.defaultLocations.filter(Boolean).length && <select aria-label="Default scan locations" value="" onChange={e => setPath(e.target.value)}><option value="" disabled>Default locations</option>{settings.defaultLocations.filter(Boolean).map(p => <option key={p} value={p}>{p}</option>)}</select>}
       {d && <span className="muted">{bytes(d.free)} free / {bytes(d.total)}</span>}</div>

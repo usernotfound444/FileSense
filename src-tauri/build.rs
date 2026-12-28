@@ -7,7 +7,11 @@ fn main() {
         let profile = out.ancestors().nth(3).unwrap();
         for dir in [profile.to_path_buf(), profile.join("deps")] {
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::copy("windows/WebView2Loader.dll", dir.join("WebView2Loader.dll")).unwrap();
+            let target = dir.join("WebView2Loader.dll");
+            let source = "windows/WebView2Loader.dll";
+            if std::fs::read(&target).ok() != std::fs::read(source).ok() {
+                std::fs::copy(source, target).unwrap();
+            }
         }
     }
     tauri_build::build()

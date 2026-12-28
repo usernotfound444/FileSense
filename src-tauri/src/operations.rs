@@ -121,6 +121,8 @@ struct Stamp {
     hash: String,
 }
 fn stamp(p: &Path) -> Result<Stamp> {
+    let checked = safety::clean_path(p, true)?;
+    let p = checked.as_path();
     let id = safety::identity(p)?;
     let hash = fingerprint(p)?;
     if id != safety::identity(p)? {
@@ -149,6 +151,21 @@ fn copy_new(a: &Path, b: &Path) -> Result<()> {
 fn move_new(a: &Path, b: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    let a_root = a
+        .ancestors()
+        .last()
+        .ok_or("Source drive unavailable")?
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let b_root = b
+        .ancestors()
+        .last()
+        .ok_or("Destination drive unavailable")?
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if a_root != b_root {
+        return Err("Cross-volume moves are disabled. Copy and verify the file instead.".into());
+    }
     let aa: Vec<u16> = a.as_os_str().encode_wide().chain(Some(0)).collect();
     let bb: Vec<u16> = b.as_os_str().encode_wide().chain(Some(0)).collect();
     if unsafe { MoveFileW(aa.as_ptr(), bb.as_ptr()) } == 0 {
@@ -228,8 +245,14 @@ pub fn execute(db: &Db, plan: Plan, settings: &Settings) -> Result<Vec<Operation
         let original = item.source.to_string_lossy().into_owned();
         let destination = item.destination.to_string_lossy().into_owned();
         let kind = item.request.kind.clone();
-        db.lock()?.execute("INSERT INTO journal(id,timestamp,kind,original,destination,status) VALUES(?1,?2,?3,?4,?5,'pending')",rusqlite::params![id,ts,kind,original,destination]).map_err(err)?;
-        let outcome = apply(&item, settings);
+        let source_stamp = stamp(&item.source).and_then(|s| {
+            if s.identity != item.identity {
+                return Err("Source changed after preview".into());
+            }
+            serde_json::to_string(&s).map_err(err)
+        });
+        db.lock()?.execute("INSERT INTO journal(id,timestamp,kind,original,destination,status,source_stamp) VALUES(?1,?2,?3,?4,?5,'pending',?6)",rusqlite::params![id,ts,kind,original,destination,source_stamp.as_ref().ok()]).map_err(err)?;
+        let outcome = source_stamp.and_then(|_| apply(&item, settings));
         let (status, error, stamp) = match outcome {
             Ok(s) => (
                 "completed".to_string(),
@@ -258,6 +281,58 @@ pub fn execute(db: &Db, plan: Plan, settings: &Settings) -> Result<Vec<Operation
     }
     Ok(results)
 }
+pub fn reconcile(db: &Db) -> Result<()> {
+    let pending: Vec<(String, String, String, String, Option<String>)> = {
+        let c = db.lock()?;
+        let mut q=c.prepare("SELECT id,kind,original,destination,source_stamp FROM journal WHERE status='pending'").map_err(err)?;
+        let rows = q
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)?
+    };
+    for (id, kind, original, destination, raw) in pending {
+        let mut status = "interrupted";
+        let mut detail =
+            "Review original and destination in Explorer. The operation could not be verified."
+                .to_string();
+        let mut recovered = None;
+        if let Some(expected) = raw.and_then(|r| serde_json::from_str::<Stamp>(&r).ok()) {
+            let source = Path::new(&original);
+            let dest = Path::new(&destination);
+            if matches!(kind.as_str(), "move" | "rename") && !source.exists() && dest.exists() {
+                if let Ok(p) = safety::clean_path(dest, true) {
+                    if safety::fixed_local(&p).is_ok() {
+                        if let Ok(s) = stamp(&p) {
+                            if s.identity == expected.identity && s.hash == expected.hash {
+                                recovered = Some(serde_json::to_string(&s).map_err(err)?);
+                                status = "completed";
+                                detail = "Recovered and verified after interruption".into();
+                            }
+                        }
+                    }
+                }
+            } else if source.exists() && (destination.is_empty() || !dest.exists()) {
+                if let Ok(p) = safety::clean_path(source, true) {
+                    if let Ok(s) = stamp(&p) {
+                        if s.identity == expected.identity && s.hash == expected.hash {
+                            status = "failed";
+                            detail = "Application stopped before the change was applied".into();
+                        }
+                    }
+                }
+            }
+        }
+        db.lock()?
+            .execute(
+                "UPDATE journal SET status=?1,error=?2,identity=?3 WHERE id=?4",
+                rusqlite::params![status, detail, recovered, id],
+            )
+            .map_err(err)?;
+    }
+    Ok(())
+}
 pub fn history(db: &Db, offset: usize) -> Result<Vec<Operation>> {
     let c = db.lock()?;
     let mut q=c.prepare("SELECT id,timestamp,kind,original,destination,status,error FROM journal ORDER BY timestamp DESC,rowid DESC LIMIT 100 OFFSET ?1").map_err(err)?;
@@ -283,7 +358,10 @@ pub fn undo(db: &Db, id: &str, settings: &Settings) -> Result<()> {
     let (kind,original,dest,raw):(String,String,String,String)=db.lock()?.query_row("SELECT kind,original,destination,identity FROM journal WHERE id=?1 AND status='completed' AND identity IS NOT NULL",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(err)?;
     let expected: Stamp = serde_json::from_str(&raw).map_err(err)?;
     let (p, actual) = safety::validate_source(Path::new(&dest), settings)?;
-    if actual != expected.identity || fingerprint(&p)? != expected.hash {
+    if actual != expected.identity
+        || fingerprint(&p)? != expected.hash
+        || safety::identity(&p)? != expected.identity
+    {
         return Err("Destination has changed. Undo was blocked.".into());
     }
     if kind == "copy" {
@@ -367,6 +445,21 @@ pub fn cleanup(db: &Db, offset: usize, settings: &Settings) -> Result<Vec<Candid
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interrupted_move_is_reconciled_before_undo() {
+        let dir = crate::test_support::tempdir();
+        let source = dir.path().join("source.txt");
+        let dest = dir.path().join("destination.txt");
+        fs::write(&source, b"synthetic recovery fixture").unwrap();
+        let db = Db::open(&dir.path().join("journal.sqlite")).unwrap();
+        let raw = serde_json::to_string(&stamp(&source).unwrap()).unwrap();
+        db.lock().unwrap().execute("INSERT INTO journal(id,timestamp,kind,original,destination,status,source_stamp) VALUES('test',1,'move',?1,?2,'pending',?3)",rusqlite::params![source.to_string_lossy(),dest.to_string_lossy(),raw]).unwrap();
+        fs::rename(&source, &dest).unwrap();
+        reconcile(&db).unwrap();
+        assert!(history(&db, 0).unwrap()[0].undo_eligible);
+        undo(&db, "test", &Settings::default()).unwrap();
+        assert_eq!(fs::read(source).unwrap(), b"synthetic recovery fixture");
+    }
     #[test]
     fn copy_and_undo_and_conflict() {
         let d = crate::test_support::tempdir();

@@ -6,3 +6,6 @@ src-tauri/gen/
 *.log
 coverage/
 .vite/
+release-assets/
+__pycache__/
+*.pyc

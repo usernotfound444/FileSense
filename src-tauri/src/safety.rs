@@ -178,6 +178,9 @@ pub fn protected(path: &Path, settings: &Settings) -> bool {
     roots.extend(settings.protected.iter().map(PathBuf::from));
     if let Some(home) = std::env::var_os("USERPROFILE") {
         let home = PathBuf::from(home);
+        if within(path, &home.join("AppData")) && !user_temp(path) {
+            return true;
+        }
         for name in [
             "Dropbox",
             "Google Drive",
@@ -210,6 +213,10 @@ pub fn protected(path: &Path, settings: &Settings) -> bool {
                 | "epic games"
                 | "gog games"
                 | "riot games"
+                | "node_modules"
+                | ".venv"
+                | ".cargo"
+                | ".rustup"
                 | ".gitworktrees"
         )
     }) {
@@ -230,6 +237,24 @@ pub fn protected(path: &Path, settings: &Settings) -> bool {
     }
     if repo {
         return true;
+    }
+    if path.parent().map(|p| p.parent().is_none()).unwrap_or(false) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            name.as_str(),
+            "pagefile.sys"
+                | "hiberfil.sys"
+                | "swapfile.sys"
+                | "bootmgr"
+                | "bootnxt"
+                | "dumpstack.log"
+                | "ntuser.dat"
+        ) {
+            return true;
+        }
     }
     matches!(
         path.extension()
@@ -277,6 +302,89 @@ pub fn fixed_local(path: &Path) -> Result<()> {
     let _ = path;
     Ok(())
 }
+pub fn free_space(path: &Path) -> Result<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free = 0;
+        if unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(err(std::io::Error::last_os_error()));
+        }
+        Ok(free)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("Free space checks require Windows".into())
+    }
+}
+pub fn write_pointer(pointer: &Path, dest: &Path) -> Result<()> {
+    use std::io::Write;
+    let temp = pointer.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(err)?;
+    f.write_all(
+        serde_json::to_string(&dest.to_string_lossy())
+            .map_err(err)?
+            .as_bytes(),
+    )
+    .map_err(err)?;
+    f.sync_all().map_err(err)?;
+    drop(f);
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let from: Vec<u16> = temp.as_os_str().encode_wide().chain(Some(0)).collect();
+        let to: Vec<u16> = pointer.as_os_str().encode_wide().chain(Some(0)).collect();
+        if unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            return Err(err(std::io::Error::last_os_error()));
+        }
+    }
+    #[cfg(not(windows))]
+    fs::rename(temp, pointer).map_err(err)?;
+    Ok(())
+}
+pub fn index_location(data: &Path) -> Result<PathBuf> {
+    let pointer = data.join("index-location.json");
+    if !pointer.exists() {
+        return Ok(data.join("filesense.sqlite3"));
+    }
+    let raw: String = serde_json::from_slice(&fs::read(&pointer).map_err(err)?).map_err(err)?;
+    let path = clean_path(Path::new(&raw), true)?;
+    fixed_local(&path)?;
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let id = name
+        .strip_prefix("filesense-")
+        .and_then(|s| s.strip_suffix(".sqlite3"))
+        .and_then(|s| uuid::Uuid::parse_str(s).ok());
+    if id.is_none() || !path.is_file() {
+        return Err("Invalid index location. Restore the index location configuration before starting FileSense.".into());
+    }
+    Ok(path)
+}
 pub fn ensure_parent(path: &Path, settings: &Settings) -> Result<()> {
     let parent = path.parent().ok_or("Destination has no parent")?;
     let mut missing = vec![];
@@ -296,6 +404,20 @@ pub fn ensure_parent(path: &Path, settings: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn rejects_directory_redirects_when_symlinks_are_available() {
+        let d = crate::test_support::tempdir();
+        let target = d.path().join("target");
+        let link = d.path().join("redirect");
+        fs::create_dir(&target).unwrap();
+        if std::os::windows::fs::symlink_dir(&target, &link).is_err() {
+            eprintln!("Symlink creation unavailable on this Windows account");
+            return;
+        }
+        assert!(clean_path(&link, true).is_err());
+        assert!(clean_path(&link.join("child"), false).is_err());
+    }
     #[test]
     fn protection_and_boundaries() {
         let s = Settings {

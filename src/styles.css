@@ -157,6 +157,9 @@ kbd { font-size:10px; color:var(--dim); border:1px solid var(--line); border-rad
 @media(max-width:900px) {
   .metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }.dashboard-grid,.dashboard-grid.lower { grid-template-columns:1fr }.quick-actions { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
+:root[data-demo="true"] .file-name small { visibility:hidden }
+:root[data-demo="true"] .breadcrumbs span { font-size:0 }
+:root[data-demo="true"] .breadcrumbs span::after { content:"Sample workspace"; font-size:12px }
 @media(max-width:650px) {
   .page-heading { align-items:flex-start; flex-direction:column }.top-crumb,.top-divider,.status-pill,.version { display:none!important }
   .global-search { width:auto; flex:1 }.form-grid { grid-template-columns:1fr }.file-head,.file-row { grid-template-columns:minmax(90px,1fr) 65px 65px }

@@ -1,30 +1,29 @@
 # Architecture
 
-FileSense uses a Tauri 2 desktop shell, a Rust backend and a React and TypeScript interface. The application stores metadata and its operation journal in the per-user application data directory.
+Tauri 2 hosts the React and TypeScript interface. Rust owns filesystem access, validation, indexing and the operation journal. SQLite is stored in the per-user application data directory unless the user migrates it.
 
 ## Backend
 
 | Module | Responsibility |
 | --- | --- |
-| model | Shared records, settings and deterministic classification |
-| db | SQLite schema, transactions, FTS5 and incremental index updates |
-| scan | Streaming traversal, cancellation, exclusion and logical folder totals |
-| index_monitor | Debounced filesystem notifications for scanned roots |
-| search | Structured filters, pagination, folder navigation and summaries |
-| duplicates | Size filtering, partial hashes, full BLAKE3 and verification |
-| safety | Path validation, protected locations and file identity |
-| organizer | Rule-based batch proposals and conflict handling |
-| operations | Reviewed operations, journal, cleanup candidates and undo |
-| monitor | Watched folders, stability checks and preview-first automation |
-| commands | Tauri commands, task lifecycle, native dialogs and app state |
+| scan | Streaming traversal, quick exclusions, progress and cancellation |
+| db | SQLite transactions, search index, health and maintenance |
+| model | Typed records and contextual classification |
+| index_monitor | Bounded notifications and targeted reconciliation |
+| search | Structured filters, pagination and storage summaries |
+| duplicates | Staged BLAKE3 hashing and verification |
+| safety | Path validation, protected locations and identities |
+| organizer | Reviewed operation proposals and conflict handling |
+| operations | Journal, file changes, recovery and undo |
+| monitor | Bounded, stability-checked automation |
+| commands | Typed Tauri commands and application state |
 
-Scanning and expensive operations run on blocking workers. SQLite access is serialized through a mutex and batched during scans and hashing. A scan pauses index monitoring and restarts it afterward. Filesystem notifications update the index when available. Overflow or inaccessible roots require a rescan.
+Directory totals are accumulated using a traversal stack. Scan batches update rows without replacing unchanged file records. Filename FTS uses a trigram index; path filters use SQL matching. A schema migration rebuilds the search index after checking available disk space. SQLite WAL is checkpointed during maintenance. Compaction and relocation check free space. Relocation verifies the copied database and retains the original.
+
+## Monitoring and recovery
+
+The index monitor deduplicates events and records affected directories on queue overflow. An unknown overflow can require reconciliation of a root. Interrupted scans preserve old entries and mark the index stale. On startup, pending journal entries are reconciled using recorded identities and hashes where possible. Ambiguous operations remain for manual review.
 
 ## Interface
 
-The React workspace uses typed Tauri commands, Zustand for shared navigation and progress, virtualized file rows, paginated results, Lucide icons and Recharts. All statistics come from the filesystem or the local database. The storage map uses logical file sizes. Sparse and compressed files expose their reported allocated size in the size tooltip when Windows supplies it.
-
-## Operation flow
-
-The backend validates a requested batch and stores a short-lived preview token. Execution rechecks identities and destination conflicts, records a pending journal entry, and performs each operation. Undo checks the destination identity and content before reversing a move or recycling an unchanged copy. Interrupted journal entries remain available for manual review.
-
+Zustand manages navigation and progress. File lists are virtualized and paginated. All metrics are derived from filesystem or index data. Logical sizes and allocated estimates are labeled separately.

@@ -39,6 +39,8 @@ fn hash_batch(
 }
 
 fn hash(path: &Path, partial: bool) -> Result<String> {
+    let checked = safety::clean_path(path, true)?;
+    let path = checked.as_path();
     let before = safety::identity(path)?;
     if before.links > 1 {
         return Err("Hard-linked files are excluded".into());
@@ -77,7 +79,12 @@ pub fn find(
 ) -> Result<()> {
     {
         let c = db.lock()?;
-        c.execute_batch("DELETE FROM hashes; CREATE TEMP TABLE IF NOT EXISTS partial(path TEXT PRIMARY KEY, hash TEXT NOT NULL); DELETE FROM partial;").map_err(err)?;
+        c.execute_batch("DROP TABLE IF EXISTS temp.partial; DROP TABLE IF EXISTS temp.candidate_sizes; DROP TABLE IF EXISTS temp.full_candidates; DROP TABLE IF EXISTS temp.full_hashes;
+            CREATE TEMP TABLE candidate_sizes(size INTEGER PRIMARY KEY);
+            INSERT INTO candidate_sizes SELECT size FROM files WHERE is_dir=0 GROUP BY size HAVING count(*)>1;
+            CREATE TEMP TABLE partial(path TEXT PRIMARY KEY, hash TEXT NOT NULL);
+            CREATE INDEX temp.partial_hash ON partial(hash);
+            CREATE TEMP TABLE full_hashes(path TEXT PRIMARY KEY,hash TEXT NOT NULL);").map_err(err)?;
     }
     let mut cursor = String::new();
     let mut count = 0u64;
@@ -88,7 +95,7 @@ pub fn find(
         }
         let paths: Vec<String> = {
             let c = db.lock()?;
-            let mut q=c.prepare("SELECT path FROM files WHERE is_dir=0 AND path>?1 AND size IN (SELECT size FROM files WHERE is_dir=0 GROUP BY size HAVING count(*)>1) ORDER BY path LIMIT 500").map_err(err)?;
+            let mut q=c.prepare("SELECT path FROM files WHERE is_dir=0 AND path>?1 AND size IN (SELECT size FROM candidate_sizes) ORDER BY path LIMIT 500").map_err(err)?;
             let it = q.query_map([&cursor], |r| r.get(0)).map_err(err)?;
             it.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?
         };
@@ -118,11 +125,13 @@ pub fn find(
                     path: p,
                     done: false,
                     message: None,
+                    stats: None,
                 });
                 last = Instant::now();
             }
         }
     }
+    db.lock()?.execute_batch("CREATE TEMP TABLE full_candidates(path TEXT PRIMARY KEY); INSERT INTO full_candidates SELECT path FROM partial WHERE hash IN (SELECT hash FROM partial GROUP BY hash HAVING count(*)>1);").map_err(err)?;
     cursor.clear();
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -130,7 +139,9 @@ pub fn find(
         }
         let paths: Vec<String> = {
             let c = db.lock()?;
-            let mut q=c.prepare("SELECT path FROM partial WHERE path>?1 AND hash IN (SELECT hash FROM partial GROUP BY hash HAVING count(*)>1) ORDER BY path LIMIT 500").map_err(err)?;
+            let mut q = c
+                .prepare("SELECT path FROM full_candidates WHERE path>?1 ORDER BY path LIMIT 500")
+                .map_err(err)?;
             let it = q.query_map([&cursor], |r| r.get(0)).map_err(err)?;
             it.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?
         };
@@ -142,13 +153,17 @@ pub fn find(
         let mut c = db.lock()?;
         let tx = c.transaction().map_err(err)?;
         for (p, h) in hashed {
-            tx.execute("INSERT OR REPLACE INTO hashes VALUES(?1,?2)", params![p, h])
-                .map_err(err)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO full_hashes VALUES(?1,?2)",
+                params![p, h],
+            )
+            .map_err(err)?;
         }
         tx.commit().map_err(err)?;
     }
     db.lock()?
-        .execute_batch("DROP TABLE IF EXISTS partial")
+        .execute_batch("BEGIN IMMEDIATE; DELETE FROM hashes; INSERT INTO hashes SELECT path,hash FROM full_hashes WHERE path IN (SELECT path FROM files); COMMIT;
+        DROP TABLE partial; DROP TABLE candidate_sizes; DROP TABLE full_candidates; DROP TABLE full_hashes;")
         .map_err(err)?;
     progress(Progress {
         kind: "duplicates".into(),
@@ -156,6 +171,7 @@ pub fn find(
         path: String::new(),
         done: true,
         message: Some("Duplicate search complete".into()),
+        stats: None,
     });
     Ok(())
 }
@@ -208,6 +224,16 @@ fn _lookup(db: &Db, p: &str) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hard_links_are_not_independent_copies() {
+        let dir = crate::test_support::tempdir();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        std::fs::write(&a, b"synthetic").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        assert!(verify_pair(&a, &b).is_err());
+        assert!(safety::validate_source(&a, &Settings::default()).is_err());
+    }
     #[test]
     fn verifies_content() {
         let d = crate::test_support::tempdir();

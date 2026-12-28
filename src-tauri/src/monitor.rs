@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -124,12 +124,20 @@ pub fn start(
     db: Db,
     settings: Settings,
     stop: Arc<AtomicBool>,
+    operation_lock: Arc<Mutex<()>>,
     emit: impl Fn(String) + Send + 'static,
 ) {
     std::thread::spawn(move || {
-        let (tx, rx) = mpsc::channel();
+        if !settings.automation_enabled {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(1024);
+        let overflow = Arc::new(AtomicBool::new(false));
+        let callback_overflow = overflow.clone();
         let mut watcher: RecommendedWatcher = match notify::recommended_watcher(move |r| {
-            let _ = tx.send(r);
+            if tx.try_send(r).is_err() {
+                callback_overflow.store(true, Ordering::Relaxed);
+            }
         }) {
             Ok(w) => w,
             Err(e) => {
@@ -137,9 +145,6 @@ pub fn start(
                 return;
             }
         };
-        if !settings.automation_enabled {
-            return;
-        }
         let rules = match rules(&db) {
             Ok(r) => r,
             Err(e) => {
@@ -158,6 +163,10 @@ pub fn start(
         }
         let mut waiting: HashMap<PathBuf, (Instant, u64, i64, bool)> = HashMap::new();
         while !stop.load(Ordering::Relaxed) {
+            if overflow.load(Ordering::Relaxed) || waiting.len() > 4096 {
+                emit("Automation monitoring stopped after an event overflow. Toggle monitoring to restart and review missed files.".into());
+                return;
+            }
             match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(Ok(event))
                     if matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) =>
@@ -256,6 +265,19 @@ pub fn start(
                                 Err(e) => emit(e),
                             }
                         } else {
+                            let _guard = match operation_lock.lock() {
+                                Ok(g) => g,
+                                Err(_) => {
+                                    emit(
+                                        "Automation stopped because the operation lock failed."
+                                            .into(),
+                                    );
+                                    return;
+                                }
+                            };
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
                             match operations::prepare(vec![req], &settings)
                                 .and_then(|plan| operations::execute(&db, plan, &settings))
                             {

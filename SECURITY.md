@@ -1,22 +1,21 @@
 # Security
 
-FileSense runs without administrator privileges and has no telemetry, cloud services, accounts or external AI dependencies. The app does not index file contents. Hashes are computed locally for duplicate detection and verification.
+FileSense runs without administrator privileges. It stores metadata locally and has no telemetry or cloud upload. Previews are explicit and limited in size.
 
-## Filesystem boundaries
+## Filesystem controls
 
-- Mutations are limited to fixed local drives. Network, removable and device paths are blocked.
-- The backend rejects traversal, redirects, reserved Windows names and alternate data streams. It checks existing path components before canonicalizing.
-- Windows, Program Files, ProgramData, known cloud folders, repositories, common game installation locations and virtual disk files are protected. Users can add protected folders.
-- Hard-linked files are excluded from mutation and duplicate hashing.
-- Destination creation uses exclusive creation or a native move without replacement. Cross-volume moves are blocked.
-- Recycle operations use the native recycle-only mechanism through the trash crate. A failed recycle does not fall back to permanent deletion.
-- Undo never overwrites an existing original path and verifies destination identity and content. Recycled items are restored through Windows Recycle Bin.
+- Mutations require fixed local drives and backend path validation. Redirects, traversal, device paths, alternate streams and reserved Windows names are rejected.
+- Windows, installed application locations, common game directories, repositories, virtual disks, cloud folders and configured protected paths are blocked for mutation.
+- AppData is protected except the current user's local temporary folder. Review candidates are never automatically deleted.
+- Hard-linked files are excluded from mutations and duplicate hashing. Duplicate cleanup verifies a retained copy.
+- Destinations are created without overwriting. Cross-volume moves are disabled. File identity and content are checked for undo.
+- Recycling uses the Windows recycle-only interface. Failure leaves the file in place.
+- Automation starts in preview mode, requires stable files and blocks loops. Queue overflow stops automation for review.
+
+## Database and recovery
+
+Index migration checks free space and integrity, retains the original database and switches the local pointer only after verification. Compaction checks available space. Interrupted operations are reconciled conservatively. Ambiguous cases require manual review.
 
 ## Limitations
 
-Filesystem checks cannot eliminate all races with other processes. Keep backups of important files. Cloud providers and applications can use custom locations that cannot be detected automatically. Add those locations to protected folders before using automation. The app does not change registry entries, drivers or system optimization settings.
-
-Tauri capabilities grant core window and event access only. The application exposes specific commands and has no shell execution plugin. Opening indexed files uses the Windows file association mechanism and blocks common executable and shortcut extensions.
-
-The installer is unsigned unless a distributor signs it. Windows SmartScreen may warn about an unsigned installer.
-
+Filesystem checks cannot eliminate every race with other processes. Custom application and cloud locations may need additional protected folders. Keep backups of important files. The application exposes specific Tauri commands and has no shell execution plugin. The release is unsigned and Windows may display SmartScreen warnings.

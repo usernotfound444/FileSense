@@ -1,6 +1,6 @@
 [package]
 name = "filesense"
-version = "1.0.0"
+version = "1.1.0"
 description = "Offline desktop file management"
 authors = ["B D Chandan Behera"]
 edition = "2021"

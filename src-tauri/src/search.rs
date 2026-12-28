@@ -50,7 +50,7 @@ pub fn search(
             _ => "",
         };
         if !col.is_empty() {
-            if (col == "name" || col == "path") && val.chars().count() >= 3 {
+            if col == "name" && val.chars().count() >= 3 {
                 where_parts
                     .push("rowid IN (SELECT rowid FROM files_fts WHERE files_fts MATCH ?)".into());
                 args.push(Value::Text(format!(
@@ -144,17 +144,18 @@ pub fn children(db: &Db, folder: &str, sort: &str) -> Result<Vec<FileRow>> {
         .map_err(err)?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)
 }
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub struct Count {
     pub category: String,
     pub size: u64,
     pub count: u64,
 }
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub indexed: u64,
     pub bytes: u64,
+    pub allocated_estimate: u64,
     pub duplicate_count: u64,
     pub reclaimable: u64,
     pub categories: Vec<Count>,
@@ -168,6 +169,13 @@ pub fn overview(db: &Db) -> Result<Overview> {
             "SELECT count(*),coalesce(sum(size),0) FROM files WHERE is_dir=0",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(err)?;
+    let allocated_estimate: u64 = c
+        .query_row(
+            "SELECT coalesce(sum(coalesce(allocated,size)),0) FROM files WHERE is_dir=0",
+            [],
+            |r| r.get(0),
         )
         .map_err(err)?;
     let (dups,reclaim):(u64,u64)=c.query_row("SELECT coalesce(sum(n-1),0),coalesce(sum((n-1)*size),0) FROM (SELECT count(*) n,max(f.size) size FROM hashes h JOIN files f ON f.path=h.path GROUP BY h.hash HAVING count(*)>1)",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
@@ -195,6 +203,7 @@ pub fn overview(db: &Db) -> Result<Overview> {
     Ok(Overview {
         indexed,
         bytes,
+        allocated_estimate,
         duplicate_count: dups,
         reclaimable: reclaim,
         categories,

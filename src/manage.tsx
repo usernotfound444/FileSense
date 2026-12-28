@@ -5,7 +5,7 @@ import { ProgressBar } from './explore'
 import { bytes, date, useResource } from './lib'
 import { act, pickFolder, useApp } from './store'
 import { startTask } from './tasks'
-import type { Candidate, Group, Operation, Request, Rule, Settings } from './types'
+import type { Candidate, Group, Operation, Request, Rule, Settings, IndexStorage } from './types'
 
 export function DuplicatesPage() {
   const {revision,review}=useApp()
@@ -151,6 +151,26 @@ function Journal({recovery}:{recovery:boolean}) {
 export function RecoveryPage() { return <Journal recovery/> }
 export function HistoryPage() { return <Journal recovery={false}/> }
 
+function IndexMaintenance() {
+  const revision=useApp(s=>s.revision)
+  const data=useResource<IndexStorage>('index_storage',{maintain:false},revision)
+  const [result,setResult]=useState<IndexStorage|null>(null),[busy,setBusy]=useState(false)
+  const info=result || data.value
+  const check=async()=>{setBusy(true);const r=await act<IndexStorage>('index_storage',{maintain:true});if(r)setResult(r);setBusy(false)}
+  const compact=async()=>{if(!window.confirm('Compact the index? This requires temporary free space and can take several minutes.'))return
+    setBusy(true);const r=await act<IndexStorage>('compact_index',{confirmed:true});if(r)setResult(r);setBusy(false)}
+  const migrate=async()=>{const folder=await pickFolder();if(!folder || !window.confirm('Copy the index to this folder and switch to it? The original database will remain as a backup.'))return
+    setBusy(true);const r=await act<IndexStorage>('migrate_index',{folder,confirmed:true});if(r)setResult(r);setBusy(false)}
+  return <Panel title="Index storage" subtitle="The database and its write-ahead log are stored locally. Maintenance checks integrity before checkpointing.">
+    {info && <div className="stack"><p className="muted" title={info.path}>{info.path}</p>
+      <div className="index-summary"><span>Database {bytes(info.databaseBytes)}</span><span>WAL {bytes(info.walBytes)}</span><span>Shared memory {bytes(info.sharedBytes)}</span><span>Integrity {info.integrity}</span></div></div>}
+    <div className="form-actions"><button className="secondary" disabled={busy} onClick={()=>void check()}>Check and checkpoint</button>
+      <button className="secondary" disabled={busy} onClick={()=>void compact()}>Compact database</button>
+      <button className="secondary" disabled={busy} onClick={()=>void migrate()}>Move index location</button></div>
+    {busy && <p className="muted">Database maintenance is running. This may take several minutes.</p>}
+    {data.error && <p className="error">{data.error}</p>}
+  </Panel>
+}
 export function SettingsPage() {
   const {settings,setSettings,refresh,notice}=useApp()
   const [form,setForm]=useState<Settings|null>(settings)
@@ -172,6 +192,7 @@ export function SettingsPage() {
       <label><input type="checkbox" checked={form.notifications} onChange={e => change('notifications',e.target.checked)}/> Show workspace notifications</label>
     </div></Panel>
     <div className="form-actions"><button className="secondary" onClick={reset}>Reset preferences</button><button className="primary" onClick={() => void save()}><Check size={16}/> Save settings</button></div>
+    <IndexMaintenance/>
     <Panel title="Database maintenance" subtitle="Clearing the index removes cached metadata only. Your files and operation journal remain.">
       <button className="secondary" onClick={() => {if(window.confirm('Clear the persistent file index and duplicate hashes?'))void act('clear_index',{confirmed:true}).then(() => refresh())}}><Trash2 size={16}/> Clear file index</button>
       <button className="secondary spaced" onClick={() => void act<boolean>('export_activity')}><FolderOpen size={16}/> Export activity log</button>

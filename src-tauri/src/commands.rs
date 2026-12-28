@@ -21,17 +21,26 @@ pub struct AppState {
     pub db: Db,
     pub data: PathBuf,
     pub task: Mutex<Option<Arc<AtomicBool>>>,
+    pub paused: Arc<AtomicBool>,
     pub plans: Mutex<HashMap<String, Plan>>,
     pub monitor: Mutex<Arc<AtomicBool>>,
     pub index_monitor: Mutex<Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>>,
     pub operation_lock: Arc<Mutex<()>>,
+    pub overview_cache: Arc<Mutex<Option<(std::time::Instant, search::Overview)>>>,
     pub smoke: bool,
+    pub demo: bool,
 }
 impl AppState {
     pub fn settings(&self) -> Result<Settings> {
         let mut s = self.db.settings()?;
         s.protected.push(self.data.to_string_lossy().into_owned());
         s.exclusions.push(self.data.to_string_lossy().into_owned());
+        let index = self.db.path()?.to_string_lossy().into_owned();
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let path = format!("{index}{suffix}");
+            s.protected.push(path.clone());
+            s.exclusions.push(path);
+        }
         Ok(s)
     }
     pub fn restart_monitor(&self, app: &AppHandle) -> Result<()> {
@@ -40,9 +49,15 @@ impl AppState {
         *stop = Arc::new(AtomicBool::new(false));
         let token = stop.clone();
         let handle = app.clone();
-        monitor::start(self.db.clone(), self.settings()?, token, move |s| {
-            let _ = handle.emit("filesense-notice", s);
-        });
+        monitor::start(
+            self.db.clone(),
+            self.settings()?,
+            token,
+            self.operation_lock.clone(),
+            move |s| {
+                let _ = handle.emit("filesense-notice", s);
+            },
+        );
         Ok(())
     }
     pub fn stop_index(&self) -> Result<()> {
@@ -138,7 +153,19 @@ pub fn save_settings(
 #[tauri::command]
 pub async fn overview(state: State<'_, AppState>) -> Result<search::Overview> {
     let db = state.db.clone();
-    blocking(move || search::overview(&db)).await
+    let cache = state.overview_cache.clone();
+    blocking(move || {
+        let mut entry = cache.lock().map_err(err)?;
+        if let Some((time, value)) = &*entry {
+            if time.elapsed() < std::time::Duration::from_secs(30) {
+                return Ok(value.clone());
+            }
+        }
+        let value = search::overview(&db)?;
+        *entry = Some((std::time::Instant::now(), value.clone()));
+        Ok(value)
+    })
+    .await
 }
 #[tauri::command]
 pub async fn search_files(
@@ -165,6 +192,7 @@ pub fn start_task(
     state: State<'_, AppState>,
     kind: String,
     path: Option<String>,
+    mode: Option<String>,
 ) -> Result<()> {
     let settings = state.settings()?;
     if !settings.indexing_enabled {
@@ -176,6 +204,10 @@ pub fn start_task(
     if kind == "scan" && path.as_deref().unwrap_or("").is_empty() {
         return Err("Select a scan location".into());
     }
+    let mode = mode.unwrap_or_else(|| "custom".into());
+    if !matches!(mode.as_str(), "quick" | "deep" | "custom" | "incremental") {
+        return Err("Invalid scan mode".into());
+    }
     let mut active = state.task.lock().map_err(err)?;
     if active.is_some() {
         return Err("A background task is already running".into());
@@ -186,20 +218,55 @@ pub fn start_task(
     let cancel = Arc::new(AtomicBool::new(false));
     *active = Some(cancel.clone());
     let db = state.db.clone();
+    let paused = state.paused.clone();
+    paused.store(false, Ordering::Relaxed);
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let event = |p: Progress| {
             let _ = handle.emit("filesense-progress", p);
         };
         let result = if kind == "scan" {
-            scan::scan(
-                &db,
-                path.as_deref().unwrap_or(""),
-                &settings,
-                &cancel,
-                event,
-            )
-            .map(|_| ())
+            (|| {
+                let root = safety::clean_path(Path::new(path.as_deref().unwrap_or("")), true)?;
+                let roots = db.roots()?;
+                let owner = roots
+                    .iter()
+                    .filter(|r| root.starts_with(Path::new(r)))
+                    .max_by_key(|r| r.len());
+                if mode == "incremental"
+                    && owner.is_none()
+                    && !db
+                        .health()?
+                        .iter()
+                        .any(|h| h.path == root.to_string_lossy())
+                {
+                    return Err("Scan this location first".into());
+                }
+                let owner = owner
+                    .cloned()
+                    .unwrap_or_else(|| root.to_string_lossy().into_owned());
+                let effective = if mode == "incremental" {
+                    db.mode(&owner)?
+                } else {
+                    mode.clone()
+                };
+                let register = root == Path::new(&owner);
+                let result = scan::scan_scope(
+                    &db,
+                    &root.to_string_lossy(),
+                    &owner,
+                    &effective,
+                    &settings,
+                    &cancel,
+                    &paused,
+                    register,
+                    event,
+                );
+                if let Err(ref e) = result {
+                    let _ = db.mark_stale(&root.to_string_lossy(), e);
+                }
+                result.map(|_| ())
+            })()
         } else {
             duplicates::find(&db, &cancel, settings.max_workers, event)
         };
@@ -212,10 +279,14 @@ pub fn start_task(
                     path: String::new(),
                     done: true,
                     message: Some(e),
+                    stats: None,
                 },
             );
         }
         if let Some(s) = handle.try_state::<AppState>() {
+            if let Ok(mut cache) = s.overview_cache.lock() {
+                *cache = None;
+            }
             if kind == "scan" {
                 if let Err(e) = s.restart_index(&handle) {
                     let _ = handle.emit("filesense-notice", e);
@@ -234,6 +305,96 @@ pub fn cancel_task(state: State<'_, AppState>) -> Result<()> {
         t.store(true, Ordering::Relaxed);
     }
     Ok(())
+}
+#[tauri::command]
+pub fn pause_task(state: State<'_, AppState>, paused: bool) -> Result<()> {
+    if state.task.lock().map_err(err)?.is_none() {
+        return Err("No task is active".into());
+    }
+    state.paused.store(paused, Ordering::Relaxed);
+    Ok(())
+}
+#[tauri::command]
+pub fn index_health(state: State<'_, AppState>) -> Result<Vec<Health>> {
+    state.db.health()
+}
+#[tauri::command]
+pub async fn index_storage(state: State<'_, AppState>, maintain: bool) -> Result<Storage> {
+    let db = state.db.clone();
+    blocking(move || db.storage(&db.path()?, maintain)).await
+}
+#[tauri::command]
+pub async fn compact_index(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    confirmed: bool,
+) -> Result<Storage> {
+    if !confirmed {
+        return Err("Confirmation required".into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut task = state.task.lock().map_err(err)?;
+        if task.is_some() {
+            return Err("Wait for the active task".into());
+        }
+        *task = Some(cancel);
+    }
+    let db = state.db.clone();
+    let result = blocking(move || {
+        db.compact()?;
+        db.storage(&db.path()?, true)
+    })
+    .await;
+    *state.task.lock().map_err(err)? = None;
+    let _ = app.emit("filesense-index-changed", ());
+    result
+}
+#[tauri::command]
+pub async fn migrate_index(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder: String,
+    confirmed: bool,
+) -> Result<Storage> {
+    if !confirmed {
+        return Err("Confirmation required".into());
+    }
+    let folder = safety::clean_path(Path::new(&folder), true)?;
+    safety::fixed_local(&folder)?;
+    if !folder.is_dir() || safety::protected(&folder, &state.settings()?) {
+        return Err("Choose an unprotected local folder".into());
+    }
+    {
+        let mut task = state.task.lock().map_err(err)?;
+        if task.is_some() {
+            return Err("Wait for the active task".into());
+        }
+        *task = Some(Arc::new(AtomicBool::new(false)));
+    }
+    let result = async {
+        state.stop_index()?;
+        state
+            .monitor
+            .lock()
+            .map_err(err)?
+            .store(true, Ordering::Relaxed);
+        let db = state.db.clone();
+        let pointer = state.data.join("index-location.json");
+        let lock = state.operation_lock.clone();
+        blocking(move || {
+            let _guard = lock.lock().map_err(err)?;
+            let path = db.migrate(&folder, &pointer)?;
+            db.storage(&path, true)
+        })
+        .await
+    }
+    .await;
+    *state.task.lock().map_err(err)? = None;
+    let _ = state.restart_index(&app);
+    let _ = state.restart_monitor(&app);
+    let _ = app.emit("filesense-index-changed", ());
+    result
 }
 #[tauri::command]
 pub async fn duplicate_groups(
@@ -428,6 +589,7 @@ pub fn clear_index(state: State<'_, AppState>, confirmed: bool) -> Result<()> {
         .lock()?
         .execute_batch("DELETE FROM hashes; DELETE FROM files; DELETE FROM scan_roots; VACUUM;")
         .map_err(err)?;
+    *state.overview_cache.lock().map_err(err)? = None;
     Ok(())
 }
 #[tauri::command]
@@ -607,6 +769,25 @@ pub async fn preview_file(state: State<'_, AppState>, path: String) -> Result<Fi
     .await
 }
 
+#[tauri::command]
+pub fn demo_mode(state: State<'_, AppState>) -> Option<(String, String)> {
+    if !state.demo {
+        return None;
+    }
+    let page = if std::env::args().any(|a| a == "--filesense-demo-storage") {
+        "storage"
+    } else {
+        "overview"
+    };
+    Some((
+        page.into(),
+        state
+            .data
+            .join("Sample workspace")
+            .to_string_lossy()
+            .into_owned(),
+    ))
+}
 #[tauri::command]
 pub async fn frontend_ready(app: AppHandle, state: State<'_, AppState>) -> Result<bool> {
     if !state.smoke {
