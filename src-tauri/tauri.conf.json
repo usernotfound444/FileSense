@@ -15,6 +15,8 @@
         "title": "FileSense",
         "width": 1280,
         "height": 850,
+        "visible": false,
+        "create": false,
         "minWidth": 850,
         "minHeight": 600
       }
@@ -25,6 +27,7 @@
   },
   "bundle": {
     "active": true,
+    "useLocalToolsDir": true,
     "targets": [
       "nsis"
     ],
@@ -36,7 +39,14 @@
     ],
     "publisher": "B D Chandan Behera",
     "shortDescription": "Know your files. Reclaim your space.",
+    "resources": {
+      "windows/WebView2Loader.dll": "WebView2Loader.dll"
+    },
     "windows": {
+      "webviewInstallMode": {
+        "type": "offlineInstaller",
+        "silent": true
+      },
       "nsis": {
         "installMode": "currentUser"
       }

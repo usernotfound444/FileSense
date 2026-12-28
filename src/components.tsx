@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Folder, FolderOpen, LoaderCircle, SearchX, X, File, Copy } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Folder, FolderOpen, LoaderCircle, SearchX, X, File, Copy, Eye } from 'lucide-react'
+import { createPortal } from 'react-dom'
 import { bytes, date, parent } from './lib'
 import { act, useApp } from './store'
 import type { FileRow, Operation } from './types'
@@ -35,12 +36,27 @@ export function FileList({ files, onFolder, compact = false }: { files: FileRow[
           <button className="file-name" title={f.path} onClick={() => f.isDir && onFolder ? onFolder(f.path) : void act('open_item', { path: f.path, folder: false })}>
             <span className={'file-icon ' + (f.isDir ? 'folder-icon' : '')}>{f.isDir ? <Folder size={17}/> : <File size={17}/>}</span>
             <span><b>{f.name}</b><small>{f.path}</small></span>
-          </button><span>{bytes(f.size)}</span><span>{date(f.modified)}</span>
-          <button className="icon-button subtle" title="Open containing folder" onClick={() => void act('open_item', { path: f.path, folder: true })}><FolderOpen size={16}/></button>
+          </button><span title={f.allocated === null ? 'Logical size' : 'Allocated storage: '+bytes(f.allocated)}>{bytes(f.size)}</span><span>{date(f.modified)}</span>
+          <div className="row-actions"><FilePreviewButton file={f}/><CopyPath path={f.path}/>
+            <button className="icon-button subtle" title="Open containing folder" onClick={() => void act('open_item', { path: f.path, folder: true })}><FolderOpen size={16}/></button></div>
         </div>)}
       </div>
     </div>
   </div>
+}
+export function FilePreviewButton({ file }: { file: FileRow }) {
+  const [preview, setPreview] = useState<{kind:string; content:string; truncated:boolean} | null>(null)
+  const supported = !file.isDir && /^(png|jpe?g|gif|webp|bmp|txt|md|csv|json|rs|ts|tsx|py|log|yaml|toml)$/i.test(file.ext)
+  if (!supported) return null
+  return <>
+    <button className="icon-button subtle" title="Preview file" onClick={() => void act<{kind:string;content:string;truncated:boolean}>('preview_file',{path:file.path}).then(p => p && setPreview(p))}><Eye size={16}/></button>
+    {preview && createPortal(<div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true" aria-label="File preview">
+      <div className="modal-head"><div><div className="eyebrow">FILE PREVIEW</div><h2>{file.name}</h2></div><button className="icon-button" onClick={() => setPreview(null)}><X size={18}/></button></div>
+      {preview.kind==='image' ? <img className="preview-image" src={preview.content} alt={file.name}/> : <pre className="text-preview">{preview.content}</pre>}
+      {preview.truncated && <small>Preview limited to the first 64 KB.</small>}
+      <div className="modal-actions"><button className="secondary" onClick={() => setPreview(null)}>Close</button></div>
+    </div></div>,document.body)}
+  </>
 }
 export function Pager({ offset, count, step, setOffset }: { offset: number; count: number; step: number; setOffset: (n: number) => void }) {
   return <div className="pager"><span>Page {Math.floor(offset / step) + 1}</span><button className="icon-button" disabled={!offset} onClick={() => setOffset(Math.max(0, offset-step))}><ChevronLeft size={16}/></button><button className="icon-button" disabled={count < step} onClick={() => setOffset(offset+step)}><ChevronRight size={16}/></button></div>

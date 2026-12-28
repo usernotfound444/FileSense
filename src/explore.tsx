@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { BarChart3, ChevronRight, Database, FolderSearch, HardDrive, Layers, ScanLine, Search, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { Breadcrumb, Empty, Field, FileList, Heading, Pager, Panel } from './components'
-import { bytes, colors, useDebounced, useResource } from './lib'
-import { pickFolder, useApp } from './store'
+import { api, bytes, colors, errorText, useDebounced, useResource } from './lib'
+import { act, pickFolder, useApp } from './store'
 import { cancelTask, startTask } from './tasks'
 import type { Drive, FileRow, Overview } from './types'
 
@@ -21,10 +21,21 @@ export function OverviewPage() {
   const overview = useResource<Overview>('overview', {}, revision)
   const folders = useResource<FileRow[]>('search_files', { query:'type:Folders', offset:0, sort:'size' }, revision)
   const [selected, setSelected] = useState('')
+  const ready=useRef(false)
+  useEffect(() => {
+    if (overview.value && drives.value && !ready.current) {
+      ready.current=true
+      void api('frontend_ready').catch(e => useApp.getState().notice(errorText(e)))
+    }
+  },[overview.value,drives.value])
   useEffect(() => { if (!selected && drives.value?.length) setSelected(drives.value[0].path) }, [drives.value, selected])
   const drive = drives.value?.find(d => d.path === selected)
   const o = overview.value
   const used = drive ? drive.total-drive.free : 0
+  const organizeDownloads = async () => {
+    const folders=await act<[string,string]>('known_folders')
+    if (folders) useApp.getState().organize(folders[0],folders[1])
+  }
   const metrics = [
     { label:'Total capacity', value: drive ? bytes(drive.total) : '—', icon:HardDrive, detail:'Selected drive' },
     { label:'Used space', value:drive ? bytes(used) : '—', icon:Layers, detail:drive && drive.total ? Math.round(used/drive.total*100) + '% of capacity' : 'Drive usage' },
@@ -35,6 +46,7 @@ export function OverviewPage() {
     <Heading title="Overview" description="A clear view of your storage and indexed files." action={<><DriveSelect drives={drives.value || []} value={selected} onChange={setSelected}/><button className="primary" disabled={!selected} onClick={() => void startTask('scan',selected)}><ScanLine size={17}/> Scan drive</button></>}/>
     <ProgressBar/>
     <div className="metrics">{metrics.map(({label,value,icon:Icon,detail}) => <div className="metric" key={label}><div className="metric-top"><span>{label}</span><span className="metric-icon"><Icon size={18}/></span></div><strong>{value}</strong><small>{detail}</small></div>)}</div>
+    <div className="index-summary"><button onClick={() => go('File Search')}><Database size={15}/> <b>{o?.indexed.toLocaleString() ?? '—'}</b> indexed files</button><button onClick={() => go('Duplicate Finder')}><FolderSearch size={15}/> <b>{o?.duplicateCount.toLocaleString() ?? '—'}</b> duplicate copies</button></div>
     <div className="dashboard-grid">
       <Panel title="Storage distribution" subtitle="By category across indexed files" className="distribution">
         {o?.categories.length ? <div className="chart-layout"><div className="donut"><ResponsiveContainer width="100%" height="100%"><PieChart><Pie data={o.categories} dataKey="size" nameKey="category" innerRadius="65%" outerRadius="93%" paddingAngle={2} stroke="none">{o.categories.map((c,i) => <Cell key={c.category} fill={colors[i%colors.length]}/>)}</Pie><Tooltip formatter={v => bytes(Number(v))}/></PieChart></ResponsiveContainer><div className="donut-center"><small>Indexed</small><b>{bytes(o.bytes)}</b></div></div>
@@ -43,7 +55,7 @@ export function OverviewPage() {
       <Panel title="Quick actions" subtitle="Common file management tasks">
         <div className="quick-actions">
           {[{icon:FolderSearch,label:'Find duplicates',sub:'Compare file contents',action:() => {go('Duplicate Finder'); void startTask('duplicates')} },
-            {icon:Sparkles,label:'Organize files',sub:'Preview folder organization',action:() => go('Smart Organizer')},
+            {icon:Sparkles,label:'Organize downloads',sub:'Preview folder organization',action:() => void organizeDownloads()},
             {icon:Search,label:'Find large files',sub:'Search by file size',action:() => {useApp.getState().setSearch('size:>1GB');go('File Search')}},
             {icon:ShieldCheck,label:'Review cleanup',sub:'Inspect potential candidates',action:() => go('Cleanup Center')}].map(({icon:Icon,label,sub,action}) => <button key={label} onClick={action}><span><Icon size={18}/></span><div><b>{label}</b><small>{sub}</small></div><ChevronRight size={16}/></button>)}
         </div>
@@ -51,7 +63,7 @@ export function OverviewPage() {
     </div>
     <div className="dashboard-grid lower">
       <Panel title="Recently modified" subtitle={o ? o.indexed.toLocaleString() + ' indexed files' : 'Indexed file activity'} action={<button className="text-button" onClick={() => go('File Search')}>View search <ChevronRight size={14}/></button>}><FileList files={o?.recent.slice(0,5) || []} compact/></Panel>
-      <Panel title="Largest folders" subtitle="Logical size of indexed folders" action={<button className="text-button" onClick={() => go('Storage Analyzer')}>Analyze <ChevronRight size={14}/></button>}><FileList files={folders.value?.slice(0,5) || []} onFolder={() => go('Storage Analyzer')} compact/></Panel>
+      <Panel title="Largest folders" subtitle="Logical size of indexed folders" action={<button className="text-button" onClick={() => go('Storage Analyzer')}>Analyze <ChevronRight size={14}/></button>}><FileList files={folders.value?.slice(0,5) || []} onFolder={p => useApp.getState().openFolder(p)} compact/></Panel>
     </div>
     <Panel title="Drives" subtitle="Available Windows storage" action={<button className="text-button" onClick={() => go('Storage Analyzer')}>Open analyzer <ChevronRight size={14}/></button>}>
       <div className="drive-grid">{drives.value?.map(d => <div className="drive-card" key={d.path}><div><HardDrive size={18}/><b>{d.path}</b><small>{d.filesystem}</small></div><div className="usage"><i style={{width: (d.total ? (d.total-d.free)/d.total*100 : 0) + '%'}}/></div><small>{bytes(d.free)} free of {bytes(d.total)}</small></div>)}</div>
@@ -76,15 +88,17 @@ function Treemap({ files, navigate }: { files: FileRow[]; navigate: (p: string) 
   return <div className="treemap">{layout(data,0,0,100,100,0).map((r,i) => <button key={r.f.path} title={r.f.path + ' · ' + bytes(r.f.size)} disabled={!r.f.isDir} onClick={() => navigate(r.f.path)} style={{left:r.x+'%',top:r.y+'%',width:r.w+'%',height:r.h+'%',background:colors[i%colors.length]}}><b>{r.f.name}</b><small>{bytes(r.f.size)}</small></button>)}</div>
 }
 export function StoragePage() {
-  const revision = useApp(s => s.revision)
+  const revision = useApp(s => s.revision), settings = useApp(s => s.settings), initialFolder = useApp(s => s.folder)
   const drives = useResource<Drive[]>('drives', {}, revision)
-  const [path,setPath] = useState(''), [drive,setDrive] = useState(''), [sort,setSort] = useState('size')
-  useEffect(() => { if (!drive && drives.value?.length) {setDrive(drives.value[0].path);setPath(drives.value[0].path)} }, [drives.value,drive])
+  const [path,setPath] = useState(initialFolder), [drive,setDrive] = useState(''), [sort,setSort] = useState('size')
+  useEffect(() => { if (!drive && drives.value?.length) {const d=drives.value.find(x => initialFolder.toLowerCase().startsWith(x.path.toLowerCase())) || drives.value[0];setDrive(d.path);if(!initialFolder)setPath(d.path)} }, [drives.value,drive,initialFolder])
   const files = useResource<FileRow[]>('folder_children',{path,sort},revision,!!path)
   const d=drives.value?.find(x => x.path === drive)
   return <><Heading title="Storage Analyzer" description="Explore indexed folders and understand where space is used." action={<button className="primary" disabled={!path} onClick={() => void startTask('scan',path)}><ScanLine size={17}/> Scan location</button>}/>
     <ProgressBar/><Panel title="Location" subtitle="Navigate a drive or choose a folder to scan.">
-      <div className="toolbar"><DriveSelect drives={drives.value || []} value={drive} onChange={p => {setDrive(p);setPath(p)}}/><button className="secondary" onClick={() => void pickFolder().then(p => {if(p)setPath(p)})}><FolderSearch size={16}/> Choose folder</button>{d && <span className="muted">{bytes(d.free)} free / {bytes(d.total)}</span>}</div>
+      <div className="toolbar"><DriveSelect drives={drives.value || []} value={drive} onChange={p => {setDrive(p);setPath(p)}}/><button className="secondary" onClick={() => void pickFolder().then(p => {if(p)setPath(p)})}><FolderSearch size={16}/> Choose folder</button>
+      {!!settings?.defaultLocations.filter(Boolean).length && <select aria-label="Default scan locations" value="" onChange={e => setPath(e.target.value)}><option value="" disabled>Default locations</option>{settings.defaultLocations.filter(Boolean).map(p => <option key={p} value={p}>{p}</option>)}</select>}
+      {d && <span className="muted">{bytes(d.free)} free / {bytes(d.total)}</span>}</div>
       <div className="usage"><i style={{width:(d?.total ? (d.total-d.free)/d.total*100 : 0)+'%'}}/></div>
     </Panel>
     <Panel title="Folder map" subtitle="Logical sizes of the largest items in this folder."><Breadcrumb path={path} onNavigate={setPath}/><Treemap files={files.value || []} navigate={setPath}/></Panel>

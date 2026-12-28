@@ -1,11 +1,20 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import { Activity, ArchiveRestore, Bell, Boxes, ChevronDown, CircleHelp, Database, FolderCog, HardDrive, LayoutDashboard, PanelLeftClose, PanelLeftOpen, Search, Settings2, ShieldCheck, Sparkles, X, Zap, type LucideIcon } from 'lucide-react'
 import { api, errorText } from './lib'
 import { useApp } from './store'
 import { PreviewDialog } from './components'
 import type { Page, Progress, Settings } from './types'
-import { OverviewPage, StoragePage, SearchPage, DuplicatesPage, OrganizerPage, CleanupPage, AutomationPage, RecoveryPage, HistoryPage, SettingsPage } from './pages'
+const OverviewPage=lazy(() => import('./explore').then(m => ({default:m.OverviewPage})))
+const StoragePage=lazy(() => import('./explore').then(m => ({default:m.StoragePage})))
+const SearchPage=lazy(() => import('./explore').then(m => ({default:m.SearchPage})))
+const DuplicatesPage=lazy(() => import('./manage').then(m => ({default:m.DuplicatesPage})))
+const OrganizerPage=lazy(() => import('./manage').then(m => ({default:m.OrganizerPage})))
+const CleanupPage=lazy(() => import('./manage').then(m => ({default:m.CleanupPage})))
+const AutomationPage=lazy(() => import('./manage').then(m => ({default:m.AutomationPage})))
+const RecoveryPage=lazy(() => import('./manage').then(m => ({default:m.RecoveryPage})))
+const HistoryPage=lazy(() => import('./manage').then(m => ({default:m.HistoryPage})))
+const SettingsPage=lazy(() => import('./manage').then(m => ({default:m.SettingsPage})))
 
 const nav: { title: Page; icon: LucideIcon; group: string }[] = [
   { title:'Overview',icon:LayoutDashboard,group:'Explore' }, { title:'Storage Analyzer',icon:HardDrive,group:'Explore' },
@@ -22,12 +31,14 @@ const pages: Record<Page, React.ComponentType> = {
 export function App() {
   const { page, go, setSettings, setProgress, progress, notice, notices, clearNotices, setSearch, refresh } = useApp()
   const settings = useApp(s => s.settings)
-  const [collapsed, setCollapsed] = useState(false), [bell, setBell] = useState(false), [query, setQuery] = useState('')
+  const [collapsed, setCollapsed] = useState(() => window.innerWidth < 900), [bell, setBell] = useState(false), [query, setQuery] = useState('')
   useEffect(() => {
-    void api<Settings>('settings').then(setSettings).catch(e => notice('Desktop backend unavailable. ' + errorText(e)))
+    void api<Settings>('settings').then(setSettings)
+      .catch(e => notice('Desktop backend unavailable. ' + errorText(e)))
     const listeners = [
-      listen<Progress>('filesense-progress', e => { setProgress(e.payload); if (e.payload.done) { refresh(); if (e.payload.message) notice(e.payload.message) } }),
-      listen<string>('filesense-notice', e => { notice(e.payload); refresh() }),
+      listen<Progress>('filesense-progress', e => { setProgress(e.payload); if (e.payload.done) { refresh(); if (e.payload.message && (useApp.getState().settings?.notifications !== false || /cancel|error|failed/i.test(e.payload.message))) notice(e.payload.message) } }),
+      listen<string>('filesense-notice', e => { if (useApp.getState().settings?.notifications !== false || /error|failed|skipped/i.test(e.payload)) notice(e.payload); refresh() }),
+      listen('filesense-index-changed', () => refresh()),
     ]
     return () => { for (const p of listeners) void p.then(fn => fn()).catch(() => {}) }
   }, [setSettings, setProgress, notice, refresh])
@@ -49,7 +60,7 @@ export function App() {
         {bell && <div className="notifications"><div><b>Notifications</b><button className="text-button" onClick={clearNotices}>Clear</button></div>{notices.length ? notices.map((n,i) => <p key={i}>{n}</p>) : <p>No notifications yet.</p>}</div>}</div>
       <div className="top-divider"/><div className="status-pill"><span className="offline-dot"/> Local</div>
     </header>
-    <main className="main-content"><Current key={page}/></main>
+    <main className="main-content"><Suspense fallback={<div className="empty">Loading workspace…</div>}><Current key={page}/></Suspense></main>
     <footer className="statusbar"><span><Database size={13}/> Local database</span><span>{progress && !progress.done ? <><span className="working-dot"/> {progress.kind} · {progress.count.toLocaleString()} files</> : <><span className="offline-dot"/> Ready</>}</span><span className="version"><Sparkles size={13}/> FileSense 1.0</span></footer>
     </div>
     <PreviewDialog/>

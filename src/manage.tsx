@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { ArchiveRestore, Check, Clock, FolderCog, FolderOpen, Plus, RefreshCw, ShieldCheck, Trash2, Undo2, Zap } from 'lucide-react'
-import { CopyPath, Empty, Field, Heading, Pager, Panel, PathField } from './components'
+import { CopyPath, Empty, Field, FilePreviewButton, Heading, Pager, Panel, PathField } from './components'
 import { ProgressBar } from './explore'
 import { bytes, date, useResource } from './lib'
 import { act, pickFolder, useApp } from './store'
@@ -29,21 +29,23 @@ export function DuplicatesPage() {
       {groups.error && <p className="error">{groups.error}</p>}
       {!groups.value?.length && <Empty title="No duplicate groups found">Scan locations, then run duplicate detection.</Empty>}
       {groups.value?.map((g,i) => <div className="group-card" key={g.hash}><div className="group-title"><b>Group {offset+i+1}</b><span className="chip">{bytes(g.size)} each</span><small>{bytes(g.size*(g.files.length-1))} potential savings</small></div>
-        {g.files.map(f => <label className="selection-row" key={f.path}><input type="checkbox" checked={selected.has(f.path)} onChange={() => toggle(f.path,g)}/><span><b>{f.name}</b><small>{f.path}</small></span><small>{date(f.modified)}</small>{!selected.has(f.path) && <span className="chip">Keep</span>}</label>)}
+        {g.files.map(f => <div className="selection-row" key={f.path}><input aria-label={'Select '+f.name} type="checkbox" checked={selected.has(f.path)} onChange={() => toggle(f.path,g)}/><span><b>{f.name}</b><small>{f.path}</small></span><small>{date(f.modified)}</small>{!selected.has(f.path) && <span className="chip">Keep</span>}<FilePreviewButton file={f}/><CopyPath path={f.path}/></div>)}
       </div>)}
       <Pager offset={offset} count={groups.value?.length || 0} step={50} setOffset={setOffset}/>
     </Panel></>
 }
 export function OrganizerPage() {
   const {review}=useApp()
-  const [source,setSource]=useState(''),[destination,setDestination]=useState('')
+  const preset=useApp(s => s.organizerPreset)
+  const [source,setSource]=useState(preset[0]),[destination,setDestination]=useState(preset[1])
   const [kind,setKind]=useState('move'),[grouping,setGrouping]=useState('category'),[extension,setExtension]=useState('')
   const [minSize,setMinSize]=useState('0'),[days,setDays]=useState('0'),[pattern,setPattern]=useState(''),[conflict,setConflict]=useState('skip')
+  const [dateBasis,setDateBasis]=useState('modified')
   const [manualSource,setManualSource]=useState(''),[manualDestination,setManualDestination]=useState(''),[manualKind,setManualKind]=useState('rename')
   const [busy,setBusy]=useState(false)
   const preview=async () => {
     setBusy(true)
-    const result=await act<Request[]>('organizer_preview',{options:{source,destination,kind,grouping,extension,minSize:Math.max(0,Number(minSize)||0)*1048576,olderDays:Math.max(0,Number(days)||0),pattern,conflict}})
+    const result=await act<Request[]>('organizer_preview',{options:{source,destination,kind,grouping,extension,minSize:Math.floor(Math.max(0,Number(minSize)||0)*1048576),olderDays:Math.floor(Math.max(0,Number(days)||0)),pattern,conflict,dateBasis}})
     if (result) await review(result)
     setBusy(false)
   }
@@ -53,11 +55,12 @@ export function OrganizerPage() {
         <PathField label="Source folder" value={source} onChange={setSource} pick={() => void pickFolder().then(p => p && setSource(p))}/>
         <PathField label="Destination folder" value={destination} onChange={setDestination} pick={() => void pickFolder().then(p => p && setDestination(p))}/>
         <Field label="Action"><select value={kind} onChange={e => setKind(e.target.value)}><option value="move">Move</option><option value="copy">Copy</option></select></Field>
-        <Field label="Folder grouping"><select value={grouping} onChange={e => setGrouping(e.target.value)}><option value="category">By category</option><option value="none">Destination folder</option></select></Field>
+        <Field label="Folder grouping"><select value={grouping} onChange={e => setGrouping(e.target.value)}><option value="category">By category</option><option value="month">By month</option><option value="none">Destination folder</option></select></Field>
         <Field label="Extension (optional)"><input value={extension} onChange={e => setExtension(e.target.value)} placeholder="pdf"/></Field>
         <Field label="Filename contains"><input value={pattern} onChange={e => setPattern(e.target.value)} placeholder="Optional"/></Field>
         <Field label="Minimum size (MB)"><input type="number" min="0" value={minSize} onChange={e => setMinSize(e.target.value)}/></Field>
         <Field label="Older than (days)"><input type="number" min="0" value={days} onChange={e => setDays(e.target.value)}/></Field>
+        <Field label="Date basis"><select value={dateBasis} onChange={e => setDateBasis(e.target.value)}><option value="modified">Modified</option><option value="created">Created</option></select></Field>
         <Field label="When a name exists"><select value={conflict} onChange={e => setConflict(e.target.value)}><option value="skip">Skip</option><option value="rename">Rename incoming</option><option value="both">Keep both</option><option value="ask">Require review</option></select></Field>
       </div><div className="form-actions"><button className="primary" disabled={!source || !destination || busy} onClick={() => void preview()}><FolderCog size={16}/> Preview organization</button></div>
     </Panel>
@@ -71,12 +74,13 @@ export function CleanupPage() {
   const {revision,review}=useApp()
   const [offset,setOffset]=useState(0),[selected,setSelected]=useState<Set<string>>(new Set())
   const data=useResource<Candidate[]>('cleanup_candidates',{offset},revision)
+  const selectedBytes=(data.value || []).filter(c => selected.has(c.file.path)).reduce((sum,c) => sum+c.file.size,0)
   useEffect(() => setSelected(new Set()),[offset,revision])
   const toggle=(p:string) => setSelected(old => {const n=new Set(old);if(n.has(p))n.delete(p);else n.add(p);return n})
   return <><Heading title="Cleanup Center" description="Review possible cleanup candidates before moving files to the Recycle Bin."/>
-    <Panel title="Review candidates" subtitle="Age and size alone do not establish that a file is unnecessary." action={<button className="secondary" disabled={!selected.size} onClick={() => void review([...selected].map(source => ({source,destination:'',kind:'recycle'})))}><Trash2 size={16}/> Review {selected.size} selected</button>}>
+    <Panel title="Review candidates" subtitle="Age and size alone do not establish that a file is unnecessary." action={<button className="secondary" disabled={!selected.size} onClick={() => void review([...selected].map(source => ({source,destination:'',kind:'recycle'})))}><Trash2 size={16}/> Review {selected.size} · {bytes(selectedBytes)}</button>}>
       {!data.value?.length && <Empty title="No candidates found">Scan a folder to identify installers, archives, downloads and large files.</Empty>}
-      {data.value?.map(c => <label className="selection-row" key={c.file.path}><input type="checkbox" disabled={c.risk==='Protected'} checked={selected.has(c.file.path)} onChange={() => toggle(c.file.path)}/><span><b>{c.file.name}</b><small>{c.file.path}</small><small>{c.reason}</small></span><span className="chip">{c.risk}</span><b>{bytes(c.file.size)}</b></label>)}
+      {data.value?.map(c => <div className="selection-row" key={c.file.path}><input aria-label={'Select '+c.file.name} type="checkbox" disabled={c.risk==='Protected' || c.risk==='Manual review'} checked={selected.has(c.file.path)} onChange={() => toggle(c.file.path)}/><span><b>{c.file.name}</b><small>{c.file.path}</small><small>{c.reason}</small></span><span className="chip">{c.risk}</span><b>{bytes(c.file.size)}</b><button className="icon-button" title="Open containing folder" onClick={() => void act('open_item',{path:c.file.path,folder:true})}><FolderOpen size={15}/></button></div>)}
       {data.error && <p className="error">{data.error}</p>}
       <Pager offset={offset} count={data.value?.length || 0} step={100} setOffset={setOffset}/>
     </Panel></>
@@ -86,9 +90,10 @@ export function AutomationPage() {
   const rules=useResource<Rule[]>('get_rules',{},revision), pending=useResource<Request[]>('pending_rules',{},revision)
   const [name,setName]=useState(''),[source,setSource]=useState(''),[destination,setDestination]=useState(''),[extension,setExtension]=useState('')
   const [conflict,setConflict]=useState('skip'),[creating,setCreating]=useState(false)
+  const [action,setAction]=useState('move'),[trigger,setTrigger]=useState('created')
   const settings=useApp(s => s.settings),setSettings=useApp(s => s.setSettings)
   const save=async () => {
-    const r:Rule={id:'',name,source,destination,extension,enabled:true,preview:true,conflict}
+    const r:Rule={id:'',name,source,destination,extension,enabled:true,preview:true,conflict,action,trigger}
     if (await act<Rule>('save_rule',{rule:r,activate:false})) {setCreating(false);setName('');refresh()}
   }
   const update=async (r:Rule,activate:boolean) => {if(await act<Rule>('save_rule',{rule:r,activate}))refresh()}
@@ -106,13 +111,15 @@ export function AutomationPage() {
       <Field label="Extension (optional)"><input value={extension} onChange={e => setExtension(e.target.value)} placeholder="pdf"/></Field>
       <PathField label="Watch folder" value={source} onChange={setSource} pick={() => void pickFolder().then(p => p && setSource(p))}/>
       <PathField label="Destination" value={destination} onChange={setDestination} pick={() => void pickFolder().then(p => p && setDestination(p))}/>
+      <Field label="Trigger"><select value={trigger} onChange={e => setTrigger(e.target.value)}><option value="created">New files</option><option value="createdOrModified">New or modified files</option></select></Field>
+      <Field label="Action"><select value={action} onChange={e => setAction(e.target.value)}><option value="move">Move</option><option value="copy">Copy</option></select></Field>
       <Field label="Conflict policy"><select value={conflict} onChange={e => setConflict(e.target.value)}><option value="skip">Skip</option><option value="rename">Rename incoming</option><option value="both">Keep both</option><option value="ask">Require review</option></select></Field>
     </div><div className="form-actions"><button className="primary" disabled={!name || !source || !destination} onClick={() => void save()}><Check size={16}/> Save preview rule</button></div></Panel>}
     <Panel title="Rules" subtitle="Activate automatic moves only after reviewing the rule.">
       {!rules.value?.length && <Empty title="No rules yet">Create a rule to watch a folder.</Empty>}
-      {rules.value?.map(r => <div className="selection-row" key={r.id}><span><b>{r.name}</b><small>{r.source} → {r.destination}</small></span><span className="chip">{!r.enabled ? 'Disabled' : r.preview ? 'Preview' : 'Automatic'}</span>
+      {rules.value?.map(r => <div className="selection-row" key={r.id}><span><b>{r.name}</b><small>{r.source} → {r.destination}</small><small>{r.action} · {r.trigger==='created' ? 'New files' : 'New or modified files'} · {r.extension || 'All extensions'}</small></span><span className="chip">{!r.enabled ? 'Disabled' : r.preview ? 'Preview' : 'Automatic'}</span>
         <button className="secondary" onClick={() => void update({...r,enabled:!r.enabled},true)}>{r.enabled ? 'Disable' : 'Enable'}</button>
-        <button className="secondary" onClick={() => {if(r.preview && !window.confirm('Allow this rule to move matching files automatically while FileSense is open?'))return;void update({...r,preview:!r.preview},true)}}>{r.preview ? 'Activate moves' : 'Preview only'}</button>
+        <button className="secondary" onClick={() => {if(r.preview && !window.confirm('Allow this rule to '+r.action+' matching files automatically while FileSense is open?'))return;void update({...r,preview:!r.preview},true)}}>{r.preview ? 'Activate action' : 'Preview only'}</button>
         <button className="icon-button" title="Delete rule" onClick={() => {if(window.confirm('Delete this rule?'))void act('delete_rule',{id:r.id}).then(() => refresh())}}><Trash2 size={16}/></button>
       </div>)}
     </Panel>
