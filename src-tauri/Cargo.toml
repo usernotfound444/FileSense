@@ -1,0 +1,33 @@
+[package]
+name = "filesense"
+version = "1.0.0"
+description = "Offline desktop file management"
+authors = ["B D Chandan Behera"]
+edition = "2021"
+
+[lib]
+name = "filesense_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+blake3 = "1"
+notify = "7"
+walkdir = "2"
+sysinfo = "0.33"
+dunce = "1"
+trash = "5"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
+
