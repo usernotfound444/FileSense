@@ -18,9 +18,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run lint
 npm test -- --maxWorkers=2
 npm run build
+```
 
 After building a release, run `.\scripts\smoke-test.ps1` to verify the desktop frontend and a synthetic scan. For the GNU target, pass `-Executable 'src-tauri\target\x86_64-pc-windows-gnu\release\filesense.exe'`. The script stores its isolated test data under `.tools`.
-```
 
 ## Release
 
