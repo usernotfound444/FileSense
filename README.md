@@ -16,7 +16,11 @@ FileSense is an offline-first Windows 11 x64 desktop workspace for exploring sto
 
 ## Screenshots
 
-See [the workspace screenshots](docs/screenshots/README.md).
+![FileSense overview](docs/screenshots/overview.png)
+
+![FileSense storage analyzer](docs/screenshots/storage.png)
+
+The screenshots use a synthetic indexed workspace with full file paths hidden. Drive capacity figures come from the Windows host.
 
 ## Requirements
 

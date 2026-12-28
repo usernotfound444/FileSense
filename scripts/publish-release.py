@@ -38,7 +38,8 @@ def request(url,method="GET",body=None,headers=None):
     attempts=4 if method=="GET" else 1
     for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(req,timeout=90) as response:
+            timeout=300 if urllib.parse.urlparse(url).hostname=="uploads.github.com" else 15
+            with urllib.request.urlopen(req,timeout=timeout) as response:
                 raw=response.read()
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError:

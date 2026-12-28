@@ -6,6 +6,12 @@ Read-only inspection of the existing main database reported 2,300,428,288 bytes 
 
 This explains substantial index storage consumption. It cannot establish the exact cause of the reported 2.2 GB reduction in free space. The database was not modified during inspection. Index migration removes the full-path FTS index and unused root index. Freed pages can remain in the database until explicit compaction.
 
+## Desktop scan benchmark
+
+One Windows run of the release executable scanned 10,000 synthetic files in 2.340 seconds. The FileSense process used 1.906 CPU seconds and reached a peak working set of 40,673,280 bytes. The median of 25 filename queries was 5.502 ms. The database occupied 5,877,760 bytes after checkpointing and included 30 demo files. WebView2 processes are excluded from the memory and CPU figures. The elapsed measurement includes polling and reflects this host's load. This run does not establish million-file performance.
+
+Run `node scripts/benchmark-scan.mjs <project-relative-executable> 10000` with Node.js 22 or newer and WebView2 to reproduce the measurement. The script creates isolated synthetic data under `.tools/benchmarks`.
+
 ## Synthetic comparison
 
 A single Windows run of `python scripts/benchmark-index.py --rows 20000` compared the old full-path FTS schema with the filename-only schema using Python's SQLite library. Each worker inserted identical synthetic paths in batches of 1,000 and checkpointed its WAL. Results were measured while a release build was running, so timing is sensitive to system load.

@@ -10,8 +10,9 @@
 - [x] Add database maintenance, integrity checks and verified index migration.
 - [x] Improve classification, allocation reporting and operation recovery.
 - [x] Run Rust formatting, Clippy, tests, frontend lint, tests and production build.
-- [ ] Complete release packaging, desktop smoke tests and screenshots.
-- [ ] Audit staged files and history, publish privately and verify the release.
+- [x] Build standard and offline installers and verify their SHA-256 checksums.
+- [x] Run desktop smoke tests, scan benchmark and capture application screenshots.
+- [ ] Publish privately and verify the GitHub release. Direct GitHub API and Git HTTPS connections timed out during publication attempts.
 
 ## Investigation
 
@@ -21,7 +22,11 @@ Logical sizes include sparse files and hard links and can exceed physical drive 
 
 ## Verification
 
-Rust formatting and Clippy passed. 22 Rust tests and 8 frontend tests passed. Frontend lint, TypeScript checking and the production build passed. The Windows symlink test skips its creation check if the account lacks symlink privileges. The synthetic benchmark and read-only index inspection are documented in [Index performance](docs/INDEX_PERFORMANCE.md).
+Rust formatting and Clippy passed. 22 Rust tests and 8 frontend tests passed. Frontend lint, TypeScript checking and the production build passed. The Windows symlink test skips its creation check if the account lacks symlink privileges. The desktop smoke test scanned files, found a duplicate group and searched the index. An isolated UI smoke test visited all 10 pages, checked index maintenance, opened the automation form and started duplicate detection. The synthetic benchmarks and read-only index inspection are documented in [Index performance](docs/INDEX_PERFORMANCE.md).
+
+The standard installer is 5,539,255 bytes and the offline installer is 304,625,103 bytes. Both are in the ignored `release-assets` directory with `SHA256SUMS.txt`. Both are unsigned. No valid code-signing certificate with a private key was found in the current user or local machine certificate stores.
+
+The repository audit scans tracked and historical objects for known credential patterns and disallowed paths. A clean result does not guarantee the absence of secrets. The code review also covered filesystem command validation, protected paths, reparse points, hard links, destination conflicts and recovery. Filesystem races and inaccessible files remain possible.
 
 ## Limitations
 
